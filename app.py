@@ -10,6 +10,103 @@ model = keras.models.load_model('heart.h5')
 feature_order = ['id','age','sex','cp','trestbps','chol','fbs','restecg','thalch','exang','oldpeak','slope','ca','thal']
 
 
+
+##############RAG APPLICATION###########
+#1. Data Ingestion
+from pypdf import PdfReader
+from io import BytesIO
+
+def get_pdf_text(pdf_docs):
+    text = ""
+    for pdf in pdf_docs:
+        # Case 1: Streamlit's UploadedFile
+        if hasattr(pdf, 'read'):
+            pdf_bytes = pdf.read()
+        # Case 2: Raw bytes already
+        elif isinstance(pdf, bytes):
+            pdf_bytes = pdf
+        else:
+            raise ValueError('Unsupported PDF input type')
+        
+        # Wrap into BytesIO so pypdf can seek()
+        pdf_file = BytesIO(pdf_bytes)
+
+        try:
+            pdf_reader = PdfReader(pdf_file)
+            for page in pdf_reader.pages:
+                text += page.extract_text() or ""
+        except Exception as e:
+            print(f" Failed to read PDF; {e}")
+        return text
+
+#2. Text Splitting
+from langchain.text_splitter import RecursiveCharacterTextSplitter
+
+def get_chunks(text):
+    text_splitter = RecursiveCharacterTextSplitter(
+        chunk_size = 1000,
+        chunk_overlap = 100
+    )
+    chunks = text_splitter.split_text(text)
+    return chunks
+
+#3. Embeddings and Vectorstore
+from langchain_community.embeddings import JinaEmbeddings
+from langchain.vectorstores import FAISS
+
+def get_vectorestore(chunks):
+    embeddings = JinaEmbeddings(model_name='jina-embeddings-v2-base-en')
+    vectorestore = FAISS.from_texts(chunks,embedding=embeddings)
+    vectorestore.save_local('Faiss.index')
+
+#4. Prompting,Model,Chain
+from langchain_core.prompts import PromptTemplate
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain.chains.question_answering import load_qa_chain
+
+def get_conversation():
+    template = """
+            You are a medical information assistant.
+            A deep learning model estimated a {probability:.2f}% likelihood of possible heart disease.
+            Provide:
+            - A calm, easy-to-understand explanation of what this probability means
+            - General lifestyle advice (NOT mmdeical diagnosis)
+            - When someone should consider talking to a doctor
+            - 2-3 factors that may influence heart health
+
+            STRICTLY DO NOT GIVE MEDICAL DIAGNOSIS.)nly provide educational guidance.
+
+            """
+
+    prompt = PromptTemplate(
+            input_variables=['probability'],
+            template = template
+            )
+    model = ChatGoogleGenerativeAI(model="gemini-2.5-pro",
+                                   temperature=0.4)
+    chain = load_qa_chain(model,chain_type='stuff',prompt=prompt)
+
+    return chain
+    
+#5. User Input, Chain,Retrieval
+def user_input(user_question):
+    embeddings = JinaEmbeddings(model_name="jina-embeddings-v2-base-en")
+    db = FAISS.load_local("Faiss.index",embeddings,allow_dangerous_deserialization=True)
+    docs = db.similarity_search(user_question)
+
+    chain = get_conversation()
+    response = chain.invoke(
+        {
+        'input_documents':docs,
+         'question':user_question
+         },
+    )
+    print(response)
+    st.write('Reply :',response['output_text'])
+
+#6. Steamlit Application
+
+
 def main():
 
     st.set_page_config(
@@ -106,15 +203,16 @@ def main():
         apikey = os.getenv('GROQ_API_KEY')
 
         # llm = ChatGoogleGenerativeAI(model="gemini-12.5-pro",temperature=0.5,api_key=apikey)
-        llm = llm = ChatGroq(  
+        llm = ChatGroq(  
                             model="llama-3.1-8b-instant",  
-                            temperature=0.0,  
-                            max_retries=2
+                            temperature=0.7,  
+                            max_retries=2,
+                            api_key=apikey
         )
 
         template = """
             You are a medical information assistant.
-            A machine learning model estimated a {probability:.2f}% likelihood of possible heart disease.
+            A deep learning model estimated a {probability:.2f}% likelihood of possible heart disease.
             Provide:
             - A calm, easy-to-understand explanation of what this probability means
             - General lifestyle advice (NOT mmdeical diagnosis)
